@@ -36,8 +36,8 @@ android {
         applicationId = "ru.plmtc.telegadget.hc"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.1-hc"
+        versionCode = 5
+        versionName = "1.2.2-hc"
 
         val defClientId = (project.findProperty("tgClientId") as String?) ?: "telegadget-hc"
         val defDeviceName = (project.findProperty("tgDeviceName") as String?) ?: "Health Connect"
@@ -74,6 +74,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("androidx.compose.ui:ui:1.12.0")

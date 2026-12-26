@@ -94,6 +94,7 @@ fun SettingsScreen(
     var tcpPort by remember { mutableStateOf(HcPrefs.getTcpPort(ctx).toString()) }
     var tcpTls by remember { mutableStateOf(HcPrefs.isTcpTls(ctx)) }
 
+    var screenOffMin by remember { mutableStateOf(HcPrefs.screenOffMinutes(ctx)) }
     var intervalMin by remember { mutableStateOf(HcPrefs.getIntervalMinutes(ctx)) }
     var wakeGbEnabled by remember { mutableStateOf(HcPrefs.isWakeGadgetBridgeEnabled(ctx)) }
     var e2eEnabled by remember { mutableStateOf(HcPrefs.isE2eEnabled(ctx)) }
@@ -358,32 +359,19 @@ fun SettingsScreen(
         // Sync Interval & GadgetBridge Trigger Card
         item(key = "sec_schedule") {
             SettingsCard(title = "Auto-sync & GadgetBridge trigger") {
-                val presets = listOf(1 to "1m", 2 to "2m", 5 to "5m", 15 to "15m", 30 to "30m")
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                ) {
-                    presets.forEachIndexed { idx, (mins, label) ->
-                        val checked = intervalMin == mins
-                        val shapes = when (idx) {
-                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                            presets.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                        }
-                        FilledTonalToggleButton(
-                            checked = checked,
-                            onCheckedChange = { if (it) intervalMin = mins },
-                            modifier = Modifier.weight(1f),
-                            shapes = shapes,
-                        ) {
-                            Text(
-                                text = label,
-                                style = if (checked) MaterialTheme.typography.labelLargeEmphasized else MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                            )
-                        }
-                    }
+                Text("Screen on")
+                IntervalButtons(listOf(1 to "1m", 2 to "2m", 5 to "5m", 15 to "15m", 30 to "30m"), intervalMin) {
+                    intervalMin = it
                 }
+                Text("Screen off")
+                IntervalButtons(listOf(0 to "Same", 10 to "10m", 20 to "20m", 30 to "30m"), screenOffMin) {
+                    screenOffMin = it
+                }
+                Text(
+                    "Same uses the screen-on interval. Android may delay background sync.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 SwitchRow("Wake GadgetBridge on sync (ACTIVITY_SYNC)", wakeGbEnabled) { wakeGbEnabled = it }
                 Text(
                     text = "Sends ACTIVITY_SYNC to official GadgetBridge every interval and pushes immediately when ACTIVITY_SYNC_FINISH arrives. Enable Intent API in GadgetBridge Settings.",
@@ -472,6 +460,7 @@ fun SettingsScreen(
                         HcPrefs.setTcpHost(ctx, tcpHost)
                         HcPrefs.setTcpPort(ctx, tcpPort.toIntOrNull() ?: HcPrefs.DEFAULT_TCP_PORT)
                         HcPrefs.setTcpTls(ctx, tcpTls)
+                        HcPrefs.setScreenOffMinutes(ctx, screenOffMin)
                         HcPrefs.setIntervalMinutes(ctx, intervalMin)
                         HcPrefs.setWakeGadgetBridgeEnabled(ctx, wakeGbEnabled)
                         HcPrefs.setE2eEnabled(ctx, e2eEnabled)
@@ -505,6 +494,7 @@ fun SettingsScreen(
                         tcpHost = HcPrefs.DEFAULT_TCP_HOST
                         tcpPort = HcPrefs.DEFAULT_TCP_PORT.toString()
                         tcpTls = true
+                        screenOffMin = HcPrefs.DEFAULT_SCREEN_OFF_MIN
                         intervalMin = HcPrefs.DEFAULT_INTERVAL_MIN
                         wakeGbEnabled = HcPrefs.DEFAULT_WAKE_GB
                         e2eEnabled = true
@@ -582,6 +572,37 @@ private fun FingerprintBox(label: String, value: String) {
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 color = MaterialTheme.colorScheme.onSurface,
             )
+        }
+    }
+}
+
+
+@Composable
+private fun IntervalButtons(presets: List<Pair<Int, String>>, selected: Int, onSelect: (Int) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+    ) {
+        presets.forEachIndexed { idx, (mins, label) ->
+            val checked = selected == mins
+            val shapes = when (idx) {
+                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                presets.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+            }
+            FilledTonalToggleButton(
+                checked = checked,
+                onCheckedChange = { if (it) onSelect(mins) },
+                contentPadding = PaddingValues(horizontal = 2.dp),
+                modifier = Modifier.weight(1f),
+                shapes = shapes,
+            ) {
+                Text(
+                    text = label,
+                    style = if (checked) MaterialTheme.typography.labelLargeEmphasized else MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

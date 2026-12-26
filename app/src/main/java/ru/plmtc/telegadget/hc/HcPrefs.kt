@@ -3,6 +3,7 @@ package ru.plmtc.telegadget.hc
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.PowerManager
 import ru.plmtc.telegadget.hc.crypto.TeleGadgetCrypto
 import ru.plmtc.telegadget.hc.crypto.X25519
 
@@ -110,6 +111,20 @@ object HcPrefs {
     // E2E, Schedule, Lookback
     fun isE2eEnabled(ctx: Context): Boolean = p(ctx).getBoolean("e2e_enabled", true)
     fun setE2eEnabled(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("e2e_enabled", v).apply()
+
+    const val DEFAULT_SCREEN_OFF_MIN = 20
+    fun screenOffMinutes(ctx: Context): Int =
+        p(ctx).getInt("screen_off_minutes", DEFAULT_SCREEN_OFF_MIN)
+
+    fun setScreenOffMinutes(ctx: Context, minutes: Int) =
+        p(ctx).edit().putInt("screen_off_minutes", minutes).apply()
+
+    fun isScreenOff(ctx: Context): Boolean =
+        ctx.getSystemService(PowerManager::class.java)?.isInteractive == false
+
+    fun effectiveMinutes(ctx: Context, screenOff: Boolean = isScreenOff(ctx)): Int =
+        if (screenOff && screenOffMinutes(ctx) > 0) screenOffMinutes(ctx)
+        else getIntervalMinutes(ctx)
 
     fun getIntervalMinutes(ctx: Context): Int =
         p(ctx).getInt("interval_minutes", DEFAULT_INTERVAL_MIN).coerceIn(1, 1440)

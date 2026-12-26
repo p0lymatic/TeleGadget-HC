@@ -12,6 +12,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -24,7 +25,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -144,6 +144,15 @@ class HcSyncService : Service(), TransportListener {
     @Volatile private var gbFollowUpJob: Job? = null
     @Volatile private var gbFinishWaiter: CompletableDeferred<Boolean>? = null
 
+    private val schedule = SyncSchedule(SystemClock.elapsedRealtime())
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!HcPrefs.isServiceEnabled(context)) return
+            HcSyncWorker.schedule(context)
+            startPeriodicSync()
+        }
+    }
+
     private val gbSyncFinishReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != GB_ACTION_ACTIVITY_SYNC_FINISH) return
@@ -155,12 +164,16 @@ class HcSyncService : Service(), TransportListener {
             }
             publishState()
             gbFollowUpJob?.cancel()
+            // The scheduled pass already awaits the HC flush.
+            if (HcPrefs.isScreenOff(this@HcSyncService)) return
             gbFollowUpJob = scope.launch {
                 // GadgetBridge NewDataReceiver debounces HealthConnectSyncWorker by 10s;
                 // sync at +13s right after HC flush, plus a safety pass at +24s.
                 delay(13_000L)
+                if (HcPrefs.isScreenOff(this@HcSyncService)) return@launch
                 performSync(respectCursors = true)
                 delay(11_000L)
+                if (HcPrefs.isScreenOff(this@HcSyncService)) return@launch
                 performSync(respectCursors = true)
             }
         }
@@ -179,6 +192,10 @@ class HcSyncService : Service(), TransportListener {
         createChannel()
         startForeground(NOTIF_ID, buildNotification("Starting TeleGadget HC…"))
         HcPrefs.ensureIdentityKeyPair(this)
+        ContextCompat.registerReceiver(this, screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
         runCatching {
             ContextCompat.registerReceiver(
                 this,
@@ -203,27 +220,18 @@ class HcSyncService : Service(), TransportListener {
             ACTION_RECONNECT -> {
                 HcPrefs.setServiceEnabled(this, true)
                 HcSyncWorker.schedule(this)
-                armWatchdog()
                 restartTransports()
                 startPeriodicSync()
             }
             ACTION_SYNC_NOW, ACTION_WATCHDOG_TICK -> {
                 HcPrefs.setServiceEnabled(this, true)
                 HcSyncWorker.schedule(this)
-                armWatchdog()
                 if (transports.isEmpty()) restartTransports()
-                if (periodicJob?.isActive != true) startPeriodicSync()
-                scope.launch {
-                    if (HcPrefs.isWakeGadgetBridgeEnabled(this@HcSyncService)) {
-                        pokeGadgetBridgeAndAwaitFlush()
-                    }
-                    performSync(respectCursors = true)
-                }
+                startPeriodicSync(force = intent.action == ACTION_SYNC_NOW)
             }
             ACTION_SYNC_FULL -> {
                 HcPrefs.setServiceEnabled(this, true)
                 HcSyncWorker.schedule(this)
-                armWatchdog()
                 val hours = intent.getIntExtra(EXTRA_LOOKBACK_HOURS, HcPrefs.getLookbackHours(this))
                 if (transports.isEmpty()) restartTransports()
                 startPeriodicSync()
@@ -232,7 +240,6 @@ class HcSyncService : Service(), TransportListener {
             else -> {
                 HcPrefs.setServiceEnabled(this, true)
                 HcSyncWorker.schedule(this)
-                armWatchdog()
                 if (transports.isEmpty()) restartTransports()
                 startPeriodicSync()
             }
@@ -252,17 +259,13 @@ class HcSyncService : Service(), TransportListener {
     override fun onDestroy() {
         val shouldRevive = HcPrefs.isServiceEnabled(this)
         stopAll()
+        unregisterReceiver(screenReceiver)
         runCatching { unregisterReceiver(gbSyncFinishReceiver) }
         scope.cancel()
         if (shouldRevive) {
             HcWatchdogReceiver.scheduleQuickRestart(this, 4_000L)
         }
         super.onDestroy()
-    }
-
-    private fun armWatchdog() {
-        val mins = HcPrefs.getIntervalMinutes(this).coerceAtLeast(1)
-        HcWatchdogReceiver.scheduleNextTick(this, mins * 60_000L)
     }
 
     private fun stopAll() {
@@ -387,17 +390,33 @@ class HcSyncService : Service(), TransportListener {
         }
     }
 
-    private fun startPeriodicSync() {
-        periodicJob?.cancel()
-        periodicJob = scope.launch {
-            while (isActive) {
-                val mins = HcPrefs.getIntervalMinutes(this@HcSyncService)
-                delay(mins * 60_000L)
-                if (HcPrefs.isWakeGadgetBridgeEnabled(this@HcSyncService)) {
+    // All automatic triggers share one monotonic deadline. A screen change
+    // adjusts the interval without resetting time already spent waiting.
+    @Synchronized
+    private fun startPeriodicSync(force: Boolean = false, onConnect: Boolean = false) {
+        if (!HcPrefs.isServiceEnabled(this)) return
+        val screenOff = HcPrefs.isScreenOff(this)
+        val decision = schedule.update(
+            now = SystemClock.elapsedRealtime(),
+            intervalMs = HcPrefs.effectiveMinutes(this, screenOff) * 60_000L,
+            screenOff = screenOff,
+            force = force,
+            onConnect = onConnect,
+        )
+        if (decision.sync) {
+            scope.launch {
+                if (!onConnect && HcPrefs.isWakeGadgetBridgeEnabled(this@HcSyncService)) {
                     pokeGadgetBridgeAndAwaitFlush()
                 }
                 performSync(respectCursors = true)
             }
+        }
+        val remaining = decision.delayMs
+        HcWatchdogReceiver.scheduleNextTick(this, remaining)
+        periodicJob?.cancel()
+        periodicJob = scope.launch {
+            delay(remaining)
+            startPeriodicSync()
         }
     }
 
@@ -494,7 +513,6 @@ class HcSyncService : Service(), TransportListener {
             false
         } finally {
             runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
-            armWatchdog()
             _state.value = _state.value.copy(syncing = false)
             publishState()
         }
@@ -613,7 +631,7 @@ class HcSyncService : Service(), TransportListener {
         if (connected) {
             scope.launch {
                 if (!HcPrefs.isE2eEnabled(this@HcSyncService) || ensureE2eSession()) {
-                    performSync(respectCursors = true)
+                    startPeriodicSync(onConnect = true)
                 }
             }
         }

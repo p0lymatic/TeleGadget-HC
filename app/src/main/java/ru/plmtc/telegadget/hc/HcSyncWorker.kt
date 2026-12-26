@@ -18,7 +18,7 @@ class HcSyncWorker(
     override suspend fun doWork(): Result {
         if (!HcPrefs.isServiceEnabled(applicationContext)) return Result.success()
         runCatching {
-            HcSyncService.startService(applicationContext, HcSyncService.ACTION_SYNC_NOW)
+            HcSyncService.startService(applicationContext, HcSyncService.ACTION_WATCHDOG_TICK)
         }
         return Result.success()
     }
@@ -27,7 +27,7 @@ class HcSyncWorker(
         private const val WORK_NAME = "telegadget_hc_periodic_sync"
 
         fun schedule(ctx: Context) {
-            val mins = HcPrefs.getIntervalMinutes(ctx).coerceAtLeast(15).toLong()
+            val mins = HcPrefs.effectiveMinutes(ctx).coerceAtLeast(15).toLong()
             val req = PeriodicWorkRequestBuilder<HcSyncWorker>(mins, TimeUnit.MINUTES)
                 .setConstraints(
                     Constraints.Builder()

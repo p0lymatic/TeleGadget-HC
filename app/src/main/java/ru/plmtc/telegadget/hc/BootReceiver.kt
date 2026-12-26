@@ -14,7 +14,7 @@ class BootReceiver : BroadcastReceiver() {
             action == "com.htc.intent.action.QUICKBOOT_POWERON"
         if (supported && HcPrefs.isServiceEnabled(context)) {
             HcSyncWorker.schedule(context)
-            HcWatchdogReceiver.scheduleNextTick(context, HcPrefs.getIntervalMinutes(context) * 60_000L)
+            HcWatchdogReceiver.scheduleNextTick(context, HcPrefs.effectiveMinutes(context) * 60_000L)
             runCatching { HcSyncService.startService(context, HcSyncService.ACTION_START) }
         }
     }
